@@ -86,6 +86,8 @@
       <h2 class="text-xl font-semibold mb-1">Markets</h2>
       <p class="text-slate-400 text-sm">Indices, energy, crypto, and currencies — daily closes from FRED, tap for chart</p>
     </div>
+    <div id="liveWrap"></div>
+    <div id="oddsWrap"></div>
     <div id="marketsWrap"></div>
   </div>
   <div id="tab-watchlists" class="tab-content hidden">
@@ -249,7 +251,7 @@ document.querySelectorAll('.tab').forEach(tab => {
     document.querySelectorAll('.tab-content').forEach(c => c.classList.add('hidden'));
     document.getElementById('tab-' + tab.dataset.tab).classList.remove('hidden');
     if (tab.dataset.tab === 'watchlists') renderWatchlists();
-    if (tab.dataset.tab === 'markets') loadMarkets();
+    if (tab.dataset.tab === 'markets') { loadMarkets(); loadLive(); loadOdds(); }
     if (tab.dataset.tab === 'calendar') loadCalendar();
     if (tab.dataset.tab === 'recession') loadRecession();
   };
@@ -438,9 +440,6 @@ const MARKETS = [
     { id: 'DCOILBRENTEU', name: 'Brent Crude Oil', units: 'lin', freq: 'Daily', fmt: 'usd', chg: 'pct' },
     { id: 'DHHNGSP', name: 'Natural Gas (Henry Hub)', units: 'lin', freq: 'Daily', fmt: 'usd', chg: 'pct' },
   ]},
-  { group: 'Crypto', items: [
-    { id: 'CBBTCUSD', name: 'Bitcoin', units: 'lin', freq: 'Daily', fmt: 'usd0', chg: 'pct' },
-  ]},
   { group: 'Currencies', items: [
     { id: 'DTWEXBGS', name: 'U.S. Dollar Index (Broad)', units: 'lin', freq: 'Daily', fmt: 'pts', chg: 'pct' },
     { id: 'DEXUSEU', name: 'Euro (EUR/USD)', units: 'lin', freq: 'Daily', fmt: 'fx', chg: 'pct' },
@@ -479,6 +478,167 @@ setInterval(() => {
   const tab = document.getElementById('tab-markets');
   if (tab && !tab.classList.contains('hidden') && marketsCache.at && Date.now() - marketsCache.at > 5 * 60 * 1000) loadMarkets();
 }, 60 * 1000);
+// ---- Live crypto (Coinbase public API) + FOMC odds (Polymarket) ----
+const LIVE_COINS = [
+  { product: 'BTC-USD', name: 'Bitcoin', symbol: 'BTC', fred: 'CBBTCUSD' },
+  { product: 'ETH-USD', name: 'Ethereum', symbol: 'ETH' },
+  { product: 'SOL-USD', name: 'Solana', symbol: 'SOL' },
+  { product: 'DOGE-USD', name: 'Dogecoin', symbol: 'DOGE' },
+];
+let liveBuilt = false, liveSparkAt = 0, oddsAt = 0;
+const liveLastPrice = {};
+function fmtLivePrice(v) {
+  if (v >= 10000) return '$' + Math.round(v).toLocaleString();
+  if (v >= 1) return '$' + v.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  return '$' + v.toFixed(4);
+}
+function buildLive() {
+  const wrap = document.getElementById('liveWrap');
+  wrap.innerHTML =
+    '<div class="flex items-center gap-2 mt-1 mb-2">' +
+      '<span class="relative flex h-2 w-2"><span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#00c805] opacity-60"></span><span class="relative inline-flex rounded-full h-2 w-2 bg-[#00c805]"></span></span>' +
+      '<span class="text-[11px] uppercase tracking-wide text-slate-500 font-medium">Live · Crypto (Coinbase)</span>' +
+    '</div>' +
+    '<div class="grid grid-cols-1 sm:grid-cols-2 gap-3">' +
+    LIVE_COINS.map(c =>
+      `<div class="card bg-slate-800/80 rounded-2xl p-4 border border-slate-700 cursor-pointer" data-live="${c.product}">` +
+        `<div class="text-sm text-slate-400">${c.name} <span class="text-slate-600">${c.symbol}</span></div>` +
+        `<div class="text-2xl font-semibold mt-1 transition-colors duration-500" id="live-val-${c.product}">...</div>` +
+        `<div class="text-xs mt-0.5" id="live-chg-${c.product}">Loading</div>` +
+        `<div id="live-spark-${c.product}" class="mt-1"></div>` +
+      '</div>'
+    ).join('') + '</div>';
+  wrap.querySelectorAll('[data-live]').forEach(card => {
+    card.onclick = () => {
+      const coin = LIVE_COINS.find(c => c.product === card.dataset.live);
+      if (coin.fred) openChart([{ id: coin.fred, name: coin.name, units: 'lin', freq: 'Daily' }]);
+      else window.open('https://www.coinbase.com/price/' + coin.name.toLowerCase(), '_blank');
+    };
+  });
+  liveBuilt = true;
+}
+async function refreshLiveStats() {
+  await Promise.all(LIVE_COINS.map(async c => {
+    try {
+      const res = await fetch(`https://api.exchange.coinbase.com/products/${c.product}/stats`);
+      if (!res.ok) return;
+      const s = await res.json();
+      const last = parseFloat(s.last), open = parseFloat(s.open);
+      const valEl = document.getElementById(`live-val-${c.product}`);
+      const chgEl = document.getElementById(`live-chg-${c.product}`);
+      if (!valEl || isNaN(last)) return;
+      const prev = liveLastPrice[c.product];
+      valEl.textContent = fmtLivePrice(last);
+      if (prev != null && last !== prev) {
+        valEl.style.color = last > prev ? '#00c805' : '#ff5000';
+        setTimeout(() => { valEl.style.color = ''; }, 700);
+      }
+      liveLastPrice[c.product] = last;
+      if (chgEl && open) {
+        const pct = (last / open - 1) * 100;
+        chgEl.textContent = `${pct >= 0 ? '+' : ''}${pct.toFixed(2)}% · 24h`;
+        chgEl.className = 'text-xs mt-0.5 ' + (pct > 0 ? 'positive' : pct < 0 ? 'negative' : 'neutral');
+      }
+    } catch (e) {}
+  }));
+}
+async function refreshLiveSparks() {
+  await Promise.all(LIVE_COINS.map(async c => {
+    try {
+      const res = await fetch(`https://api.exchange.coinbase.com/products/${c.product}/candles?granularity=3600`);
+      if (!res.ok) return;
+      const candles = await res.json();
+      const pts = candles.slice(0, 24).reverse().map(k => ({ value: k[4] }));
+      const el = document.getElementById(`live-spark-${c.product}`);
+      if (el && pts.length > 1) el.innerHTML = makeSparkline(pts);
+    } catch (e) {}
+  }));
+}
+function loadLive() {
+  if (!liveBuilt) buildLive();
+  refreshLiveStats();
+  if (Date.now() - liveSparkAt > 5 * 60 * 1000) { liveSparkAt = Date.now(); refreshLiveSparks(); }
+}
+function classifyOutcome(q) {
+  q = (q || '').toLowerCase();
+  if (q.includes('no change')) return { label: 'Hold', order: 2 };
+  if (q.includes('decrease') && q.includes('50')) return { label: 'Cut 50+ bps', order: 0 };
+  if (q.includes('decrease')) return { label: 'Cut 25 bps', order: 1 };
+  if (q.includes('increase') && q.includes('50')) return { label: 'Hike 50+ bps', order: 4 };
+  if (q.includes('increase')) return { label: 'Hike 25 bps', order: 3 };
+  return null;
+}
+function parseFedEvent(e) {
+  const rows = [];
+  for (const m of (e.markets || [])) {
+    if (m.closed) continue;
+    const c = classifyOutcome(m.question);
+    if (!c) continue;
+    const outcomes = typeof m.outcomes === 'string' ? JSON.parse(m.outcomes) : (m.outcomes || []);
+    const prices = typeof m.outcomePrices === 'string' ? JSON.parse(m.outcomePrices) : (m.outcomePrices || []);
+    const yi = outcomes.indexOf('Yes');
+    const p = parseFloat(prices[yi >= 0 ? yi : 0]);
+    if (!isNaN(p)) rows.push({ ...c, p });
+  }
+  rows.sort((a, b) => a.order - b.order);
+  const total = rows.reduce((s, r) => s + r.p, 0) || 1;
+  rows.forEach(r => { r.pct = (r.p / total) * 100; });
+  return rows;
+}
+async function loadOdds() {
+  oddsAt = Date.now();
+  const wrap = document.getElementById('oddsWrap');
+  try {
+    const res = await fetch('https://gamma-api.polymarket.com/public-search?q=fed%20decision&limit_per_type=8');
+    if (!res.ok) throw new Error('Status ' + res.status);
+    const data = await res.json();
+    const events = (data.events || [])
+      .filter(e => e.active && !e.closed && /fed decision/i.test(e.title || ''))
+      .sort((a, b) => String(a.endDate).localeCompare(String(b.endDate)));
+    if (!events.length) { wrap.innerHTML = ''; return; }
+    const ev = events[0];
+    const rows = parseFedEvent(ev);
+    if (!rows.length) { wrap.innerHTML = ''; return; }
+    const meeting = new Date(ev.endDate).toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
+    const top = rows.reduce((a, b) => (b.pct > a.pct ? b : a), rows[0]);
+    let nextLine = '';
+    if (events[1]) {
+      const r2 = parseFedEvent(events[1]);
+      if (r2.length) {
+        const t2 = r2.reduce((a, b) => (b.pct > a.pct ? b : a), r2[0]);
+        const m2 = new Date(events[1].endDate).toLocaleDateString('en-US', { month: 'long' });
+        nextLine = `<div class="text-[11px] text-slate-500 mt-2">Following meeting (${m2}): ${t2.label} ${t2.pct.toFixed(0)}%</div>`;
+      }
+    }
+    wrap.innerHTML =
+      '<div class="text-[11px] uppercase tracking-wide text-slate-500 font-medium mt-5 mb-2">Rate Decision Odds</div>' +
+      '<div class="bg-slate-800/60 rounded-2xl border border-slate-700 p-4">' +
+        '<div class="flex items-baseline justify-between gap-2">' +
+          `<div class="font-semibold text-sm">Next FOMC Decision — ${meeting}</div>` +
+          '<div class="text-[11px] text-slate-500 shrink-0">Polymarket</div>' +
+        '</div>' +
+        '<div class="mt-3 space-y-2">' +
+        rows.map(r =>
+          '<div class="flex items-center gap-2 text-xs">' +
+            `<div class="w-24 shrink-0 ${r === top ? 'text-slate-100 font-semibold' : 'text-slate-400'}">${r.label}</div>` +
+            '<div class="flex-1 h-2 rounded-full bg-slate-700/70 overflow-hidden">' +
+              `<div class="h-full rounded-full ${r === top ? 'bg-[#00c805]' : 'bg-slate-500'}" style="width:${Math.max(r.pct, 0.7).toFixed(1)}%"></div>` +
+            '</div>' +
+            `<div class="w-12 text-right ${r === top ? 'text-slate-100 font-semibold' : 'text-slate-400'}">${r.pct.toFixed(1)}%</div>` +
+          '</div>'
+        ).join('') +
+        '</div>' + nextLine +
+        '<p class="text-[11px] text-slate-500 mt-2">Market-implied probabilities from prediction-market trading. Not a forecast.</p>' +
+      '</div>';
+  } catch (e) { /* keep whatever is already shown */ }
+}
+setInterval(() => {
+  const tab = document.getElementById('tab-markets');
+  if (!tab || tab.classList.contains('hidden')) return;
+  refreshLiveStats();
+  if (Date.now() - liveSparkAt > 5 * 60 * 1000) { liveSparkAt = Date.now(); refreshLiveSparks(); }
+  if (Date.now() - oddsAt > 60 * 1000) loadOdds();
+}, 10 * 1000);
 async function doSearch() {
   const q = document.getElementById('searchInput').value.trim();
   if (!q || !apiKey) return;
