@@ -66,6 +66,7 @@
 
 <div class="flex border-b border-slate-700 bg-slate-900 sticky top-[57px] z-40 overflow-x-auto">
   <button class="tab flex-1 py-3 text-sm font-medium tab-active whitespace-nowrap px-2" data-tab="popular">Popular</button>
+  <button class="tab flex-1 py-3 text-sm font-medium text-slate-400 whitespace-nowrap px-2" data-tab="markets">Markets</button>
   <button class="tab flex-1 py-3 text-sm font-medium text-slate-400 whitespace-nowrap px-2" data-tab="watchlists">Watchlists</button>
   <button class="tab flex-1 py-3 text-sm font-medium text-slate-400 whitespace-nowrap px-2" data-tab="search">Search</button>
   <button class="tab flex-1 py-3 text-sm font-medium text-slate-400 whitespace-nowrap px-2" data-tab="calendar">Calendar</button>
@@ -79,6 +80,13 @@
       <p class="text-slate-400 text-sm">Tap for chart</p>
     </div>
     <div id="popularGrid" class="grid grid-cols-1 sm:grid-cols-2 gap-3"></div>
+  </div>
+  <div id="tab-markets" class="tab-content hidden">
+    <div class="mb-3">
+      <h2 class="text-xl font-semibold mb-1">Markets</h2>
+      <p class="text-slate-400 text-sm">Indices, energy, crypto, and currencies — daily closes from FRED, tap for chart</p>
+    </div>
+    <div id="marketsWrap"></div>
   </div>
   <div id="tab-watchlists" class="tab-content hidden">
     <div class="mb-4 flex justify-between items-center">
@@ -241,6 +249,7 @@ document.querySelectorAll('.tab').forEach(tab => {
     document.querySelectorAll('.tab-content').forEach(c => c.classList.add('hidden'));
     document.getElementById('tab-' + tab.dataset.tab).classList.remove('hidden');
     if (tab.dataset.tab === 'watchlists') renderWatchlists();
+    if (tab.dataset.tab === 'markets') loadMarkets();
     if (tab.dataset.tab === 'calendar') loadCalendar();
     if (tab.dataset.tab === 'recession') loadRecession();
   };
@@ -330,6 +339,14 @@ async function fetchSeriesMeta(seriesId) {
   return data.seriess?.[0] || null;
 }
 
+const VALUE_FORMATS = {
+  idx: v => v.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
+  usd: v => '$' + v.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
+  usd0: v => '$' + Math.round(v).toLocaleString(),
+  fx: v => v.toFixed(4),
+  jpy: v => '¥' + v.toFixed(2),
+  pts: v => v.toFixed(2),
+};
 function formatValue(val) {
   if (val == null || isNaN(val)) return '—';
   return (Math.abs(val) < 100 ? val.toFixed(2) + '%' : val.toLocaleString(undefined, { maximumFractionDigits: 1 }));
@@ -387,12 +404,14 @@ async function populateCard(item) {
     if (obs.length) {
       const latest = obs[obs.length - 1];
       const v = parseFloat(latest.value);
-      valEl.textContent = formatValue(v);
+      valEl.textContent = (item.fmt && VALUE_FORMATS[item.fmt]) ? VALUE_FORMATS[item.fmt](v) : formatValue(v);
       if (obs.length > 1) {
         const prev = parseFloat(obs[obs.length - 2].value);
         const diff = v - prev;
         const sign = diff > 0 ? '+' : '';
-        chgEl.textContent = `${sign}${diff.toFixed(2)} • ${latest.date}`;
+        chgEl.textContent = (item.chg === 'pct' && prev)
+          ? `${sign}${((diff / prev) * 100).toFixed(2)}% • ${latest.date}`
+          : `${sign}${diff.toFixed(2)} • ${latest.date}`;
         chgEl.className = 'text-xs mt-0.5 ' + (diff > 0 ? 'positive' : diff < 0 ? 'negative' : 'neutral');
       }
       if (sparkEl) sparkEl.innerHTML = makeSparkline(obs);
@@ -406,6 +425,60 @@ async function loadPopular() {
   for (const item of POPULAR) { createCard(item, grid); populateCard(item); }
   updateStars();
 }
+// ---- Markets tab (FRED market series) ----
+const MARKETS = [
+  { group: 'Indices', items: [
+    { id: 'SP500', name: 'S&P 500', units: 'lin', freq: 'Daily', fmt: 'idx', chg: 'pct' },
+    { id: 'NASDAQCOM', name: 'Nasdaq Composite', units: 'lin', freq: 'Daily', fmt: 'idx', chg: 'pct' },
+    { id: 'DJIA', name: 'Dow Jones Industrial Average', units: 'lin', freq: 'Daily', fmt: 'idx', chg: 'pct' },
+    { id: 'VIXCLS', name: 'VIX Volatility Index', units: 'lin', freq: 'Daily', fmt: 'pts', chg: 'pct' },
+  ]},
+  { group: 'Energy', items: [
+    { id: 'DCOILWTICO', name: 'WTI Crude Oil', units: 'lin', freq: 'Daily', fmt: 'usd', chg: 'pct' },
+    { id: 'DCOILBRENTEU', name: 'Brent Crude Oil', units: 'lin', freq: 'Daily', fmt: 'usd', chg: 'pct' },
+    { id: 'DHHNGSP', name: 'Natural Gas (Henry Hub)', units: 'lin', freq: 'Daily', fmt: 'usd', chg: 'pct' },
+  ]},
+  { group: 'Crypto', items: [
+    { id: 'CBBTCUSD', name: 'Bitcoin', units: 'lin', freq: 'Daily', fmt: 'usd0', chg: 'pct' },
+  ]},
+  { group: 'Currencies', items: [
+    { id: 'DTWEXBGS', name: 'U.S. Dollar Index (Broad)', units: 'lin', freq: 'Daily', fmt: 'pts', chg: 'pct' },
+    { id: 'DEXUSEU', name: 'Euro (EUR/USD)', units: 'lin', freq: 'Daily', fmt: 'fx', chg: 'pct' },
+    { id: 'DEXJPUS', name: 'Japanese Yen (USD/JPY)', units: 'lin', freq: 'Daily', fmt: 'jpy', chg: 'pct' },
+    { id: 'DEXUSUK', name: 'British Pound (GBP/USD)', units: 'lin', freq: 'Daily', fmt: 'fx', chg: 'pct' },
+  ]},
+];
+let marketsCache = { at: 0 };
+function loadMarkets() {
+  const wrap = document.getElementById('marketsWrap');
+  if (!apiKey) {
+    wrap.innerHTML = '<div class="text-slate-400 text-center text-sm py-10">Add your FRED API key to load markets.</div>';
+    return;
+  }
+  if (marketsCache.at && Date.now() - marketsCache.at < 2 * 60 * 1000 && wrap.children.length) return;
+  if (wrap.children.length && marketsCache.at) {
+    for (const g of MARKETS) for (const item of g.items) populateCard(item);
+    marketsCache.at = Date.now();
+    return;
+  }
+  wrap.innerHTML = '';
+  for (const g of MARKETS) {
+    const label = document.createElement('div');
+    label.className = 'text-[11px] uppercase tracking-wide text-slate-500 font-medium mt-4 mb-2';
+    label.textContent = g.group;
+    wrap.appendChild(label);
+    const grid = document.createElement('div');
+    grid.className = 'grid grid-cols-1 sm:grid-cols-2 gap-3';
+    wrap.appendChild(grid);
+    for (const item of g.items) { createCard(item, grid); populateCard(item); }
+  }
+  updateStars();
+  marketsCache.at = Date.now();
+}
+setInterval(() => {
+  const tab = document.getElementById('tab-markets');
+  if (tab && !tab.classList.contains('hidden') && marketsCache.at && Date.now() - marketsCache.at > 5 * 60 * 1000) loadMarkets();
+}, 60 * 1000);
 async function doSearch() {
   const q = document.getElementById('searchInput').value.trim();
   if (!q || !apiKey) return;
