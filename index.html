@@ -91,6 +91,7 @@
     <div id="oddsWrap"></div>
     <div id="stocksWrap"></div>
     <div id="marketsWrap"></div>
+    <div id="auctionsWrap"></div>
   </div>
   <div id="tab-news" class="tab-content hidden">
     <div class="mb-3">
@@ -261,7 +262,7 @@ document.querySelectorAll('.tab').forEach(tab => {
     document.querySelectorAll('.tab-content').forEach(c => c.classList.add('hidden'));
     document.getElementById('tab-' + tab.dataset.tab).classList.remove('hidden');
     if (tab.dataset.tab === 'watchlists') renderWatchlists();
-    if (tab.dataset.tab === 'markets') { loadMarkets(); loadLive(); loadOdds(); loadStocks(); }
+    if (tab.dataset.tab === 'markets') { loadMarkets(); loadLive(); loadOdds(); loadStocks(); loadAuctions(); }
     if (tab.dataset.tab === 'news') loadNews();
     if (tab.dataset.tab === 'calendar') loadCalendar();
     if (tab.dataset.tab === 'recession') loadRecession();
@@ -874,6 +875,68 @@ setInterval(() => {
   const tab = document.getElementById('tab-markets');
   if (tab && !tab.classList.contains('hidden') && stocksBuilt && Date.now() - stocksAt > 60 * 1000) refreshStocks(true);
 }, 15 * 1000);
+// ---- Treasury auctions (TreasuryDirect via worker) ----
+let auctionsAt = 0;
+function fmtBillions(n) {
+  const v = parseFloat(n);
+  return isNaN(v) ? '' : '$' + (v / 1e9).toLocaleString(undefined, { maximumFractionDigits: 0 }) + 'B';
+}
+function fmtAuctionDate(iso) {
+  const parts = String(iso || '').split('T')[0].split('-').map(Number);
+  if (parts.length !== 3 || parts.some(isNaN)) return '';
+  return new Date(parts[0], parts[1] - 1, parts[2])
+    .toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
+}
+async function loadAuctions() {
+  const wrap = document.getElementById('auctionsWrap');
+  if (auctionsAt && Date.now() - auctionsAt < 60 * 60 * 1000) return;
+  try {
+    const [upRes, auRes] = await Promise.all([
+      fetch(`${PROXY}?action=treasury&kind=upcoming`),
+      fetch(`${PROXY}?action=treasury&kind=auctioned`),
+    ]);
+    if (!upRes.ok || !auRes.ok) return;
+    const upcoming = (await upRes.json())
+      .filter(s => s.competitiveAuctionCloseDate)
+      .sort((a, b) => a.competitiveAuctionCloseDate.localeCompare(b.competitiveAuctionCloseDate))
+      .slice(0, 8);
+    const recent = (await auRes.json())
+      .filter(s => s.competitiveAuctionCloseDate && s.bidToCoverRatio)
+      .sort((a, b) => b.competitiveAuctionCloseDate.localeCompare(a.competitiveAuctionCloseDate))
+      .slice(0, 8);
+    if (!upcoming.length && !recent.length) return;
+    const row = (left, right) =>
+      '<div class="flex items-baseline justify-between gap-3 py-2 border-b border-slate-800 last:border-0">' +
+        '<span class="text-sm">' + left + '</span>' +
+        '<span class="text-xs text-slate-400 whitespace-nowrap">' + right + '</span>' +
+      '</div>';
+    let html = '<div class="text-[11px] uppercase tracking-wide text-slate-500 font-medium mt-6 mb-2">Treasury Auctions</div>';
+    if (upcoming.length) {
+      html += '<div class="bg-slate-800/60 rounded-2xl px-4 py-2 border border-slate-700 mb-3">' +
+        '<div class="text-xs font-semibold text-slate-300 pt-2 pb-1">Upcoming</div>' +
+        upcoming.map(s => row(
+          escapeHtml(s.securityTerm + ' ' + s.securityType),
+          escapeHtml(fmtAuctionDate(s.competitiveAuctionCloseDate) + (s.competitiveAuctionCloseTime ? ' · ' + s.competitiveAuctionCloseTime + ' ET' : '') + ' · ' + fmtBillions(s.offeringAmount))
+        )).join('') + '</div>';
+    }
+    if (recent.length) {
+      html += '<div class="bg-slate-800/60 rounded-2xl px-4 py-2 border border-slate-700">' +
+        '<div class="text-xs font-semibold text-slate-300 pt-2 pb-1">Recent results</div>' +
+        recent.map(s => {
+          const rate = s.securityType === 'Bill' ? s.investmentRate : s.highYield;
+          const rateTxt = rate ? parseFloat(rate).toFixed(3) + '%' : '';
+          return row(
+            escapeHtml(s.securityTerm + ' ' + s.securityType),
+            escapeHtml(fmtAuctionDate(s.competitiveAuctionCloseDate) + ' · ' + rateTxt + ' · bid-to-cover ' + parseFloat(s.bidToCoverRatio).toFixed(2) + '×')
+          );
+        }).join('') +
+        '<p class="text-[11px] text-slate-500 py-2">Bid-to-cover is total bids divided by amount sold. Above 2.5× signals strong demand for U.S. debt.</p>' +
+        '</div>';
+    }
+    wrap.innerHTML = html;
+    auctionsAt = Date.now();
+  } catch (e) { /* section stays hidden until the worker supports it */ }
+}
 async function doSearch() {
   const q = document.getElementById('searchInput').value.trim();
   if (!q || !apiKey) return;
