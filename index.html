@@ -69,6 +69,7 @@
   <button class="tab flex-1 py-3 text-sm font-medium text-slate-400 whitespace-nowrap px-2" data-tab="watchlists">Watchlists</button>
   <button class="tab flex-1 py-3 text-sm font-medium text-slate-400 whitespace-nowrap px-2" data-tab="search">Search</button>
   <button class="tab flex-1 py-3 text-sm font-medium text-slate-400 whitespace-nowrap px-2" data-tab="calendar">Calendar</button>
+  <button class="tab flex-1 py-3 text-sm font-medium text-slate-400 whitespace-nowrap px-2" data-tab="recession">Recession</button>
 </div>
 
 <main id="homeView" class="p-4 pb-28">
@@ -115,6 +116,16 @@
     </div>
     <div id="calDayLabel" class="font-semibold text-sm mb-2"></div>
     <div id="calendarList" class="space-y-2"></div>
+  </div>
+  <div id="tab-recession" class="tab-content hidden">
+    <div class="mb-3">
+      <h2 class="text-xl font-semibold mb-1">Recession Indicators</h2>
+      <p class="text-slate-400 text-sm">Key warning indicators, updated from FRED</p>
+    </div>
+    <div id="recessionSummary"></div>
+    <div id="yieldCurveCard"></div>
+    <div id="recessionList" class="space-y-2 mt-3"></div>
+    <p class="text-[11px] text-slate-500 mt-4 leading-relaxed">These are widely followed recession signals, not forecasts. No single indicator is definitive; each reading is shown against its conventional threshold. Tap any indicator to view its full history. Data: FRED, Federal Reserve Bank of St. Louis.</p>
   </div>
 </main>
 
@@ -231,6 +242,7 @@ document.querySelectorAll('.tab').forEach(tab => {
     document.getElementById('tab-' + tab.dataset.tab).classList.remove('hidden');
     if (tab.dataset.tab === 'watchlists') renderWatchlists();
     if (tab.dataset.tab === 'calendar') loadCalendar();
+    if (tab.dataset.tab === 'recession') loadRecession();
   };
 });
 
@@ -590,6 +602,198 @@ document.getElementById('calPrev').onclick = () => { calCursor.setMonth(calCurso
 document.getElementById('calNext').onclick = () => { calCursor.setMonth(calCursor.getMonth() + 1); loadCalendarMonth(); };
 document.getElementById('relClose').onclick = closeRelease;
 document.getElementById('releaseModalBg').onclick = closeRelease;
+// ---- Recession indicators panel ----
+let recessionCache = { at: 0 };
+const STATUS_STYLE = {
+  normal: { label: 'Normal', cls: 'bg-emerald-500/15 text-emerald-400' },
+  watch: { label: 'Watch', cls: 'bg-amber-500/15 text-amber-400' },
+  signal: { label: 'Signal', cls: 'bg-red-500/15 text-red-400' },
+};
+function obsVals(obs) { return obs.map(o => parseFloat(o.value)).filter(v => !isNaN(v)); }
+function fmtObsDate(ds, freq) {
+  if (!ds) return '';
+  const d = new Date(ds + 'T00:00:00');
+  return (freq === 'Monthly' || freq === 'Quarterly')
+    ? d.toLocaleDateString('en-US', { month: 'short', year: 'numeric' })
+    : d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+}
+const RECESSION_INDICATORS = [
+  {
+    id: 'T10Y2Y', name: '10-Year / 2-Year Treasury Spread', freq: 'Daily', limit: 5,
+    detail: 'Difference between 10-year and 2-year Treasury yields. A negative reading — an inverted yield curve — has preceded every U.S. recession since 1970.',
+    evaluate(obs) {
+      const v = obsVals(obs).pop();
+      return { display: (v >= 0 ? '+' : '') + v.toFixed(2) + ' pts', status: v < 0 ? 'signal' : v < 0.25 ? 'watch' : 'normal' };
+    },
+  },
+  {
+    id: 'SAHMREALTIME', name: 'Sahm Rule Indicator', freq: 'Monthly', limit: 3,
+    detail: 'Compares the 3-month average unemployment rate with its low over the prior 12 months. A reading of 0.50 or higher has coincided with the start of every recession since 1970.',
+    evaluate(obs) {
+      const v = obsVals(obs).pop();
+      return { display: v.toFixed(2) + ' pts', status: v >= 0.5 ? 'signal' : v >= 0.3 ? 'watch' : 'normal' };
+    },
+  },
+  {
+    id: 'UNRATE', name: 'Unemployment Rate', freq: 'Monthly', limit: 13,
+    detail: 'Share of the labor force without work. A sustained rise from its low is a hallmark of recession; the change from the 12-month low is shown.',
+    evaluate(obs) {
+      const vals = obsVals(obs);
+      const v = vals[vals.length - 1];
+      const rise = v - Math.min(...vals);
+      return {
+        display: v.toFixed(1) + '%',
+        note: rise < 0.05 ? 'At its 12-month low' : 'Up ' + rise.toFixed(1) + ' pts from 12-month low',
+        status: rise >= 0.5 ? 'signal' : rise >= 0.3 ? 'watch' : 'normal',
+      };
+    },
+  },
+  {
+    id: 'ICSA', name: 'Initial Jobless Claims', freq: 'Weekly', limit: 60,
+    detail: 'New filings for unemployment insurance, shown as a 4-week average. Claims rise early in downturns; the change from a year ago is shown.',
+    evaluate(obs) {
+      const vals = obsVals(obs);
+      const avg = a => a.reduce((s, x) => s + x, 0) / a.length;
+      const now = avg(vals.slice(-4));
+      const yearAgo = avg(vals.slice(-56, -52));
+      const pct = yearAgo ? (now / yearAgo - 1) * 100 : 0;
+      return {
+        display: Math.round(now / 1000) + 'k',
+        note: (pct >= 0 ? '+' : '') + pct.toFixed(0) + '% vs year ago (4-week average)',
+        status: pct >= 20 ? 'signal' : pct >= 10 ? 'watch' : 'normal',
+      };
+    },
+  },
+  {
+    id: 'BAMLH0A0HYM2', name: 'High-Yield Credit Spread', freq: 'Daily', limit: 5,
+    detail: 'Extra yield investors demand to hold below-investment-grade corporate bonds over Treasuries. Sharp widening reflects financial stress and tighter credit conditions.',
+    evaluate(obs) {
+      const v = obsVals(obs).pop();
+      return { display: v.toFixed(2) + '%', status: v >= 6 ? 'signal' : v >= 4.5 ? 'watch' : 'normal' };
+    },
+  },
+  {
+    id: 'INDPRO', name: 'Industrial Production', freq: 'Monthly', limit: 14,
+    detail: 'Output of factories, mines, and utilities, shown as the change from a year ago. Production typically contracts during recessions.',
+    evaluate(obs) {
+      const vals = obsVals(obs);
+      const yoy = (vals[vals.length - 1] / vals[vals.length - 13] - 1) * 100;
+      return {
+        display: (yoy >= 0 ? '+' : '') + yoy.toFixed(1) + '% YoY',
+        status: yoy < 0 ? 'signal' : yoy < 1 ? 'watch' : 'normal',
+      };
+    },
+  },
+  {
+    id: 'RECPROUSM156N', name: 'Recession Probability Model', freq: 'Monthly', limit: 3,
+    detail: 'Estimated probability that the U.S. economy is in recession, from the Chauvet–Piger model published by the Federal Reserve Bank of St. Louis.',
+    evaluate(obs) {
+      const v = obsVals(obs).pop();
+      return { display: v.toFixed(1) + '%', status: v >= 30 ? 'signal' : v >= 10 ? 'watch' : 'normal' };
+    },
+  },
+];
+const YIELD_TENORS = [
+  { id: 'DGS3MO', label: '3M' }, { id: 'DGS2', label: '2Y' }, { id: 'DGS5', label: '5Y' },
+  { id: 'DGS10', label: '10Y' }, { id: 'DGS30', label: '30Y' },
+];
+async function renderYieldCurve() {
+  const card = document.getElementById('yieldCurveCard');
+  const results = await Promise.all(YIELD_TENORS.map(t =>
+    fetchObservations(t.id, 'lin', 3).then(obs => ({ ...t, value: obsVals(obs).pop() })).catch(() => ({ ...t, value: null }))
+  ));
+  const pts = results.filter(r => r.value != null && !isNaN(r.value));
+  if (pts.length < 3) { card.innerHTML = ''; return; }
+  const w = 340, h = 130, padX = 26, padTop = 18, padBot = 24;
+  const vals = pts.map(p => p.value);
+  let min = Math.min(...vals), max = Math.max(...vals);
+  const span = (max - min) || 1; min -= span * 0.15; max += span * 0.15;
+  const x = i => padX + (i / (pts.length - 1)) * (w - padX * 2);
+  const y = v => padTop + (1 - (v - min) / (max - min)) * (h - padTop - padBot);
+  const line = pts.map((p, i) => x(i).toFixed(1) + ',' + y(p.value).toFixed(1)).join(' ');
+  const dots = pts.map((p, i) =>
+    `<circle cx="${x(i).toFixed(1)}" cy="${y(p.value).toFixed(1)}" r="3.2" fill="#00c805"/>` +
+    `<text x="${x(i).toFixed(1)}" y="${(y(p.value) - 8).toFixed(1)}" text-anchor="middle" font-size="10" fill="#e2e8f0">${p.value.toFixed(2)}</text>` +
+    `<text x="${x(i).toFixed(1)}" y="${h - 8}" text-anchor="middle" font-size="10" fill="#94a3b8">${p.label}</text>`
+  ).join('');
+  const two = results.find(r => r.id === 'DGS2')?.value;
+  const ten = results.find(r => r.id === 'DGS10')?.value;
+  const note = (two != null && ten != null)
+    ? (two > ten
+      ? 'The 2-year yield exceeds the 10-year yield. This inversion has historically preceded recessions.'
+      : 'The curve slopes upward, its normal configuration: longer maturities yield more than shorter ones.')
+    : '';
+  card.innerHTML =
+    '<div class="bg-slate-800/60 rounded-2xl border border-slate-700 p-4 mt-3">' +
+      '<div class="flex items-baseline justify-between"><div class="font-semibold text-sm">Treasury Yield Curve</div>' +
+      '<div class="text-[11px] text-slate-500">Latest yields by maturity (%)</div></div>' +
+      `<svg viewBox="0 0 ${w} ${h}" class="w-full mt-2"><polyline fill="none" stroke="#00c805" stroke-width="2" points="${line}"/>${dots}</svg>` +
+      (note ? `<p class="text-xs text-slate-400 leading-relaxed mt-1">${note}</p>` : '') +
+    '</div>';
+}
+async function loadRecession() {
+  const list = document.getElementById('recessionList');
+  const summary = document.getElementById('recessionSummary');
+  if (!apiKey) {
+    summary.innerHTML = '';
+    document.getElementById('yieldCurveCard').innerHTML = '';
+    list.innerHTML = '<div class="text-slate-400 text-center text-sm py-10">Add your FRED API key to load the indicators.</div>';
+    return;
+  }
+  if (recessionCache.at && Date.now() - recessionCache.at < 30 * 60 * 1000 && list.children.length) return;
+  list.innerHTML = '<div class="text-slate-400 text-center text-sm py-10">Loading indicators…</div>';
+  summary.innerHTML = '';
+  renderYieldCurve().catch(() => {});
+  const results = await Promise.all(RECESSION_INDICATORS.map(ind =>
+    fetchObservations(ind.id, 'lin', ind.limit)
+      .then(obs => {
+        if (!obs.length) throw new Error('empty');
+        return { ind, ...ind.evaluate(obs), asOf: obs[obs.length - 1].date };
+      })
+      .catch(() => ({ ind, error: true }))
+  ));
+  const ok = results.filter(r => !r.error);
+  if (!ok.length) {
+    list.innerHTML = '<div class="text-red-400 text-center text-sm py-10">Couldn\'t load the indicators.<br><span class="text-xs text-slate-400">Tap the tab again to retry.</span></div>';
+    return;
+  }
+  const signals = ok.filter(r => r.status === 'signal').length;
+  const watches = ok.filter(r => r.status === 'watch').length;
+  const score = (signals * 2 + watches) / (ok.length * 2);
+  const level = score < 0.15 ? 'Low' : score < 0.4 ? 'Moderate' : score < 0.65 ? 'Elevated' : 'High';
+  const levelCls = level === 'Low' ? 'text-emerald-400' : level === 'Moderate' ? 'text-amber-400' : level === 'Elevated' ? 'text-orange-400' : 'text-red-400';
+  summary.innerHTML =
+    '<div class="bg-slate-800/60 rounded-2xl border border-slate-700 p-4">' +
+      '<div class="text-[11px] uppercase tracking-wide text-slate-500 font-medium">Overall recession risk</div>' +
+      `<div class="text-2xl font-bold ${levelCls} mt-0.5">${level}</div>` +
+      `<div class="text-xs text-slate-400 mt-1">${signals} of ${ok.length} indicators signaling` +
+      (watches ? ` · ${watches} on watch` : '') + '</div>' +
+    '</div>';
+  list.innerHTML = '';
+  results.forEach(r => {
+    const div = document.createElement('div');
+    div.className = 'bg-slate-800/60 rounded-xl px-3.5 py-3 border border-slate-700 active:scale-[.99] cursor-pointer';
+    if (r.error) {
+      div.innerHTML = `<div class="flex items-center justify-between"><span class="font-medium text-sm">${r.ind.name}</span><span class="text-xs text-slate-500">Unavailable</span></div>`;
+    } else {
+      const st = STATUS_STYLE[r.status];
+      div.innerHTML =
+        '<div class="flex items-center justify-between gap-2">' +
+          `<span class="font-medium text-sm">${r.ind.name}</span>` +
+          `<span class="text-[10px] px-2 py-0.5 rounded-full font-semibold ${st.cls}">${st.label}</span>` +
+        '</div>' +
+        '<div class="flex items-baseline gap-2 mt-1">' +
+          `<span class="text-lg font-bold">${r.display}</span>` +
+          `<span class="text-[11px] text-slate-500">${fmtObsDate(r.asOf, r.ind.freq)}</span>` +
+        '</div>' +
+        (r.note ? `<div class="text-xs text-slate-400">${r.note}</div>` : '') +
+        `<p class="text-xs text-slate-400 leading-relaxed mt-1.5">${r.ind.detail}</p>`;
+      div.onclick = () => openChart([{ id: r.ind.id, name: r.ind.name, units: 'lin', freq: r.ind.freq }]);
+    }
+    list.appendChild(div);
+  });
+  recessionCache.at = Date.now();
+}
 async function openChart(items, units = null) {
   currentItems = items;
   currentUnits = units || items[0].units || 'lin';
