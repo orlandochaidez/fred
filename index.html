@@ -89,6 +89,7 @@
     </div>
     <div id="liveWrap"></div>
     <div id="oddsWrap"></div>
+    <div id="stocksWrap"></div>
     <div id="marketsWrap"></div>
   </div>
   <div id="tab-news" class="tab-content hidden">
@@ -260,7 +261,7 @@ document.querySelectorAll('.tab').forEach(tab => {
     document.querySelectorAll('.tab-content').forEach(c => c.classList.add('hidden'));
     document.getElementById('tab-' + tab.dataset.tab).classList.remove('hidden');
     if (tab.dataset.tab === 'watchlists') renderWatchlists();
-    if (tab.dataset.tab === 'markets') { loadMarkets(); loadLive(); loadOdds(); }
+    if (tab.dataset.tab === 'markets') { loadMarkets(); loadLive(); loadOdds(); loadStocks(); }
     if (tab.dataset.tab === 'news') loadNews();
     if (tab.dataset.tab === 'calendar') loadCalendar();
     if (tab.dataset.tab === 'recession') loadRecession();
@@ -760,6 +761,119 @@ setInterval(() => {
   const tab = document.getElementById('tab-news');
   if (tab && !tab.classList.contains('hidden') && Date.now() - newsAt > 5 * 60 * 1000) loadNews(true);
 }, 60 * 1000);
+// ---- Stocks (CNBC quote API) ----
+const DEFAULT_STOCKS = ['SPY', 'QQQ', 'NVDA', 'BE', 'CORZ', 'CRWV', 'IREN', 'NBIS'];
+let stockList = JSON.parse(localStorage.getItem('fred_stocks') || 'null') || [...DEFAULT_STOCKS];
+let stocksBuilt = false, stocksAt = 0, lastQuotes = {};
+const stockLastPrice = {};
+function saveStocks() { localStorage.setItem('fred_stocks', JSON.stringify(stockList)); }
+async function fetchQuotes(symbols) {
+  const url = 'https://quote.cnbc.com/quote-html-webservice/restQuote/symbolType/symbol?symbols=' +
+    symbols.map(encodeURIComponent).join('%7C') +
+    '&requestMethod=itv&noform=1&partnerId=2&fund=1&exthrs=1&output=json';
+  const res = await fetch(url);
+  if (!res.ok) throw new Error('Status ' + res.status);
+  const data = await res.json();
+  return data?.FormattedQuoteResult?.FormattedQuote || [];
+}
+function buildStocks() {
+  const wrap = document.getElementById('stocksWrap');
+  wrap.innerHTML =
+    '<div class="flex items-center justify-between mt-5 mb-2">' +
+      '<span class="text-[11px] uppercase tracking-wide text-slate-500 font-medium">Stocks · CNBC</span>' +
+      '<span class="flex gap-1.5">' +
+        '<input id="stockInput" type="text" placeholder="Add ticker" autocapitalize="characters" autocomplete="off" class="w-24 bg-slate-800 border border-slate-600 rounded-lg px-2.5 py-1.5 text-xs uppercase focus:outline-none focus:border-[#00c805]">' +
+        '<button id="stockAddBtn" class="bg-[#00c805] text-black text-xs px-3 py-1.5 rounded-lg font-semibold active:scale-95">Add</button>' +
+      '</span>' +
+    '</div>' +
+    '<div id="stocksGrid" class="grid grid-cols-1 sm:grid-cols-2 gap-3"></div>';
+  const add = async () => {
+    const input = document.getElementById('stockInput');
+    const sym = input.value.trim().toUpperCase();
+    if (!sym) return;
+    if (!/^[A-Z.\-]{1,10}$/.test(sym)) { alert('Enter a valid ticker symbol'); return; }
+    if (stockList.includes(sym)) { input.value = ''; return; }
+    try {
+      const qs = await fetchQuotes([sym]);
+      if (!qs.length || qs[0].last == null) { alert('Couldn\'t find ticker ' + sym); return; }
+      stockList.push(sym);
+      saveStocks();
+      input.value = '';
+      refreshStocks(true);
+    } catch (e) { alert('Quote lookup failed — try again'); }
+  };
+  document.getElementById('stockAddBtn').onclick = add;
+  document.getElementById('stockInput').onkeydown = e => { if (e.key === 'Enter') add(); };
+  stocksBuilt = true;
+}
+function renderStocks() {
+  const grid = document.getElementById('stocksGrid');
+  if (!grid) return;
+  if (!stockList.length) {
+    grid.innerHTML = '<div class="text-slate-500 text-sm text-center py-6 sm:col-span-2">No tickers yet — add one above.</div>';
+    return;
+  }
+  grid.innerHTML = '';
+  stockList.forEach(sym => {
+    const q = lastQuotes[sym];
+    const card = document.createElement('div');
+    card.className = 'card bg-slate-800/80 rounded-2xl p-4 border border-slate-700 cursor-pointer relative';
+    card.dataset.stock = sym;
+    const price = q && q.last != null ? parseFloat(String(q.last).replace(/,/g, '')) : null;
+    const chg = q?.change || '';
+    const chgPct = q?.change_pct || '';
+    const up = String(chg).startsWith('+'), down = String(chg).startsWith('-');
+    const ext = q?.ExtendedMktQuote;
+    const extLine = (ext && ext.last != null && String(ext.last) !== String(q.last))
+      ? `<div class="text-[11px] text-slate-500 mt-0.5">Ext hours: $${ext.last} (${ext.change_pct || ''})</div>` : '';
+    const rangeLine = (q && q.low != null && q.high != null)
+      ? `<div class="text-[11px] text-slate-500 mt-0.5">Day range $${q.low} – $${q.high}</div>` : '';
+    card.innerHTML =
+      `<button class="stock-remove text-slate-500 absolute top-2.5 right-3 text-base leading-none" data-sym="${sym}">×</button>` +
+      `<div class="text-sm text-slate-400 pr-6">${sym} <span class="text-slate-600 text-xs">${q?.name || ''}</span></div>` +
+      `<div class="stock-price text-2xl font-semibold mt-1 transition-colors duration-500">${price != null ? '$' + price.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '...'}</div>` +
+      `<div class="text-xs mt-0.5 ${up ? 'positive' : down ? 'negative' : 'neutral'}">${chg ? chg + ' (' + chgPct + ')' : 'Loading'}</div>` +
+      extLine + rangeLine;
+    card.onclick = e => {
+      if (e.target.closest('.stock-remove')) return;
+      window.open('https://www.cnbc.com/quotes/' + encodeURIComponent(sym), '_blank');
+    };
+    card.querySelector('.stock-remove').onclick = e => {
+      e.stopPropagation();
+      stockList = stockList.filter(s => s !== sym);
+      saveStocks();
+      renderStocks();
+    };
+    grid.appendChild(card);
+    if (price != null) {
+      const prev = stockLastPrice[sym];
+      if (prev != null && price !== prev) {
+        const el = card.querySelector('.stock-price');
+        el.style.color = price > prev ? '#00c805' : '#ff5000';
+        setTimeout(() => { el.style.color = ''; }, 700);
+      }
+      stockLastPrice[sym] = price;
+    }
+  });
+}
+async function refreshStocks(force) {
+  if (!stockList.length) { renderStocks(); return; }
+  if (!force && stocksAt && Date.now() - stocksAt < 45 * 1000 && Object.keys(lastQuotes).length) { renderStocks(); return; }
+  try {
+    const qs = await fetchQuotes(stockList);
+    qs.forEach(q => { if (q.symbol) lastQuotes[q.symbol] = q; });
+    stocksAt = Date.now();
+  } catch (e) { /* keep last quotes */ }
+  renderStocks();
+}
+function loadStocks() {
+  if (!stocksBuilt) buildStocks();
+  refreshStocks();
+}
+setInterval(() => {
+  const tab = document.getElementById('tab-markets');
+  if (tab && !tab.classList.contains('hidden') && stocksBuilt && Date.now() - stocksAt > 60 * 1000) refreshStocks(true);
+}, 15 * 1000);
 async function doSearch() {
   const q = document.getElementById('searchInput').value.trim();
   if (!q || !apiKey) return;
