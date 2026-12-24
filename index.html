@@ -92,6 +92,7 @@
     <div id="stocksWrap"></div>
     <div id="filingsWrap"></div>
     <div id="marketsWrap"></div>
+    <div id="yieldsWrap"></div>
     <div id="auctionsWrap"></div>
   </div>
   <div id="tab-news" class="tab-content hidden">
@@ -263,7 +264,7 @@ document.querySelectorAll('.tab').forEach(tab => {
     document.querySelectorAll('.tab-content').forEach(c => c.classList.add('hidden'));
     document.getElementById('tab-' + tab.dataset.tab).classList.remove('hidden');
     if (tab.dataset.tab === 'watchlists') renderWatchlists();
-    if (tab.dataset.tab === 'markets') { loadMarkets(); loadLive(); loadOdds(); loadStocks(); loadFilings(); loadAuctions(); }
+    if (tab.dataset.tab === 'markets') { loadMarkets(); loadLive(); loadOdds(); loadStocks(); loadFilings(); loadYields(); loadAuctions(); }
     if (tab.dataset.tab === 'news') loadNews();
     if (tab.dataset.tab === 'calendar') loadCalendar();
     if (tab.dataset.tab === 'recession') loadRecession();
@@ -1002,6 +1003,51 @@ async function loadFilings() {
     filingsAt = Date.now();
   } catch (e) { /* section stays hidden on failure */ }
 }
+// ---- World bond yields (CNBC quote API) ----
+const YIELD_SYMBOLS = [
+  ['US2Y', 'U.S. 2-Year'], ['US10Y', 'U.S. 10-Year'], ['US30Y', 'U.S. 30-Year'],
+  ['DE10Y', 'Germany 10-Year'], ['UK10Y', 'U.K. 10-Year'], ['JP10Y', 'Japan 10-Year'],
+  ['FR10Y', 'France 10-Year'], ['IT10Y', 'Italy 10-Year'], ['ES10Y', 'Spain 10-Year'],
+  ['CA10Y', 'Canada 10-Year'], ['AU10Y', 'Australia 10-Year'], ['CH10Y', 'Switzerland 10-Year'],
+];
+let yieldsAt = 0;
+async function loadYields(force) {
+  const wrap = document.getElementById('yieldsWrap');
+  if (!force && yieldsAt && Date.now() - yieldsAt < 45 * 1000) return;
+  try {
+    const qs = await fetchQuotes(YIELD_SYMBOLS.map(s => s[0]));
+    const bySym = {};
+    qs.forEach(q => { if (q.symbol) bySym[q.symbol] = q; });
+    const rows = YIELD_SYMBOLS.filter(([sym]) => bySym[sym]?.last != null);
+    if (!rows.length) return;
+    const val = sym => parseFloat(String(bySym[sym].last).replace('%', ''));
+    let footer = '';
+    if (bySym.US10Y && bySym.US2Y && bySym.DE10Y) {
+      footer = '<p class="text-[11px] text-slate-500 py-2">U.S. 10Y–2Y spread: ' +
+        ((val('US10Y') - val('US2Y')) * 100).toFixed(0) + 'bp · U.S.–Germany 10Y spread: ' +
+        ((val('US10Y') - val('DE10Y')) * 100).toFixed(0) + 'bp</p>';
+    }
+    wrap.innerHTML =
+      '<div class="text-[11px] uppercase tracking-wide text-slate-500 font-medium mt-6 mb-2">World Bond Yields</div>' +
+      '<div class="bg-slate-800/60 rounded-2xl px-4 py-2 border border-slate-700">' +
+      rows.map(([sym, name]) => {
+        const q = bySym[sym];
+        const chgBp = parseFloat(q.change) * 100;
+        const chgTxt = isNaN(chgBp) ? '' :
+          '<span class="' + (chgBp > 0 ? 'negative' : chgBp < 0 ? 'positive' : 'neutral') + '">' +
+          (chgBp > 0 ? '▲ ' : chgBp < 0 ? '▼ ' : '') + Math.abs(chgBp).toFixed(1) + 'bp</span>';
+        return '<div class="flex items-baseline justify-between gap-3 py-2 border-b border-slate-800 last:border-0">' +
+          '<span class="text-sm">' + escapeHtml(name) + '</span>' +
+          '<span class="text-sm whitespace-nowrap"><span class="font-semibold">' + escapeHtml(String(q.last)) + '</span> ' +
+          '<span class="text-xs">' + chgTxt + '</span></span></div>';
+      }).join('') + footer + '</div>';
+    yieldsAt = Date.now();
+  } catch (e) { /* section stays hidden on failure */ }
+}
+setInterval(() => {
+  const tab = document.getElementById('tab-markets');
+  if (tab && !tab.classList.contains('hidden') && yieldsAt && Date.now() - yieldsAt > 60 * 1000) loadYields(true);
+}, 15 * 1000);
 async function doSearch() {
   const q = document.getElementById('searchInput').value.trim();
   if (!q || !apiKey) return;
