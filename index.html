@@ -90,6 +90,7 @@
     <div id="liveWrap"></div>
     <div id="oddsWrap"></div>
     <div id="stocksWrap"></div>
+    <div id="filingsWrap"></div>
     <div id="marketsWrap"></div>
     <div id="auctionsWrap"></div>
   </div>
@@ -262,7 +263,7 @@ document.querySelectorAll('.tab').forEach(tab => {
     document.querySelectorAll('.tab-content').forEach(c => c.classList.add('hidden'));
     document.getElementById('tab-' + tab.dataset.tab).classList.remove('hidden');
     if (tab.dataset.tab === 'watchlists') renderWatchlists();
-    if (tab.dataset.tab === 'markets') { loadMarkets(); loadLive(); loadOdds(); loadStocks(); loadAuctions(); }
+    if (tab.dataset.tab === 'markets') { loadMarkets(); loadLive(); loadOdds(); loadStocks(); loadFilings(); loadAuctions(); }
     if (tab.dataset.tab === 'news') loadNews();
     if (tab.dataset.tab === 'calendar') loadCalendar();
     if (tab.dataset.tab === 'recession') loadRecession();
@@ -944,6 +945,62 @@ async function loadAuctions() {
     wrap.innerHTML = html;
     auctionsAt = Date.now();
   } catch (e) { /* section stays hidden until the worker supports it */ }
+}
+// ---- SEC filings for stock list (EDGAR submissions API) ----
+const CIK_MAP = {"SPY": 884394, "NVDA": 1045810, "BE": 1664703, "CORZ": 1839341, "CRWV": 1769628, "IREN": 1878848, "NBIS": 1513845, "AAPL": 320193, "MSFT": 789019, "GOOGL": 1652044, "AMZN": 1018724, "META": 1326801, "TSLA": 1318605, "AVGO": 1730168, "AMD": 2488, "NFLX": 1065280, "COST": 909832, "PLTR": 1321655, "COIN": 1679788, "MSTR": 1050446, "SMCI": 1375365, "ARM": 1973239, "MU": 723125, "INTC": 50863, "QCOM": 804328, "CRM": 1108524, "ORCL": 1341439, "ADBE": 796343, "JPM": 19617, "V": 1403161, "MA": 1141391, "UNH": 731766, "XOM": 2115436, "CVX": 93410, "WMT": 104169, "HD": 354950, "PG": 80424, "JNJ": 200406, "BAC": 70858, "DIS": 1744489, "NKE": 320187, "BA": 12927, "GS": 886982, "MS": 895421, "UBER": 1543151, "ABNB": 1559720, "SHOP": 1594805, "PYPL": 1633917, "HOOD": 1783879, "RIVN": 1874178, "LCID": 1811210, "SOFI": 1818874, "AFRM": 1820953, "UPST": 1647639, "DKNG": 1883685, "RBLX": 1315098, "SNAP": 1564408, "PINS": 1506293, "ZM": 1585521, "DOCU": 1261333, "CRWD": 1535527, "PANW": 1327567, "SNOW": 1640147, "DDOG": 1561550, "NET": 1477333, "MDB": 1441816, "TEAM": 1650372, "WDAY": 1327811, "NOW": 1373715, "INTU": 896878, "AMAT": 6951, "LRCX": 707549, "KLAC": 319201, "MRVL": 1835632, "TXN": 97476, "ADI": 6281, "NXPI": 1413447, "ON": 1097864, "MPWR": 1280452, "ANET": 1596532, "DELL": 1571996, "HPE": 1645590, "IBM": 51143, "CSCO": 858877, "ACN": 1467373, "ADP": 8670, "GE": 40545, "CAT": 18230, "HON": 773840, "MMM": 66740, "LMT": 936468, "RTX": 101829, "NOC": 1133421, "F": 37996, "GM": 1467858, "T": 732717, "VZ": 732712, "TMUS": 1283699, "CMCSA": 1166691, "CHTR": 1091667, "PEP": 77476, "KO": 21344, "MCD": 63908, "SBUX": 829224, "LOW": 60667, "TGT": 27419, "CVS": 64803, "PFE": 78003, "MRK": 310158, "ABBV": 1551152, "LLY": 59478, "AMGN": 318154, "GILD": 882095, "BMY": 14272, "ISRG": 1035267, "REGN": 872589, "VRTX": 875320, "MELI": 1099590, "SE": 1703399, "BABA": 1577552, "PDD": 1737806, "JD": 1549802, "NIO": 1736541, "XPEV": 1810997, "LI": 1791706, "TSM": 1046179, "ASML": 937966, "SAP": 1000184, "NVO": 353278, "AZN": 901832, "SHEL": 1306965, "BP": 313807, "RIO": 863064, "VALE": 917851, "FCX": 831259, "NEM": 1164727, "AA": 1675149, "CLF": 764065, "NUE": 73309, "STLD": 1022671, "MOS": 1285785, "CF": 1324404, "ADM": 7084, "BG": 1996862, "DE": 315189, "EMR": 32604, "ETN": 1551182, "PH": 76334, "ITW": 49826, "GD": 40533, "HII": 1501585, "LHX": 202058, "TDG": 1260221, "HEI": 46619, "AXON": 1069183, "KTOS": 1069258, "AVAV": 1368622, "RKLB": 1819994, "ASTS": 1780312, "LUNR": 1844452, "IONQ": 1824920, "RGTI": 1838359, "QBTS": 1907982, "QUBT": 1758009, "SOUN": 1840856, "BBAI": 1836981, "AI": 1577526, "PATH": 1734722, "U": 1810806, "TTD": 1671933, "APP": 1751008, "RDDT": 1713445, "DASH": 1792789, "LYFT": 1759509, "GRAB": 1855612, "CPNG": 1834584, "NU": 1691493, "XYZ": 1512673, "GLXY": 1859392, "MARA": 1507605, "RIOT": 1167419, "CLSK": 827876, "HUT": 1964789, "WULF": 1083301, "CIFR": 1819989, "BTBT": 1710350, "APLD": 1144879, "VST": 1692819, "CEG": 1868275, "NRG": 1013871, "TLN": 1622536, "OKLO": 1849056, "SMR": 1822966, "NNE": 1923891, "LEU": 1065059, "CCJ": 1009001, "UEC": 1334933, "DNN": 1063259, "UUUU": 1385849};
+const FORM_LABELS = {
+  '8-K': 'Material event', '10-Q': 'Quarterly report', '10-K': 'Annual report',
+  '4': 'Insider trade', 'S-1': 'IPO filing', 'S-3': 'Shelf offering',
+  '424B5': 'Share offering', '6-K': 'Foreign report', '20-F': 'Foreign annual report',
+  'DEF 14A': 'Proxy statement', 'SC 13D': 'Activist stake', 'SC 13G': 'Large stake',
+};
+let filingsAt = 0;
+async function loadFilings() {
+  const wrap = document.getElementById('filingsWrap');
+  if (filingsAt && Date.now() - filingsAt < 30 * 60 * 1000) return;
+  const tickers = stockList.filter(t => CIK_MAP[t]);
+  if (!tickers.length) { wrap.innerHTML = ''; return; }
+  try {
+    const perTicker = await Promise.all(tickers.map(async sym => {
+      try {
+        const cik = String(CIK_MAP[sym]).padStart(10, '0');
+        const res = await fetch('https://data.sec.gov/submissions/CIK' + cik + '.json');
+        if (!res.ok) return [];
+        const r = (await res.json())?.filings?.recent;
+        if (!r) return [];
+        const out = [], seen = new Set();
+        for (let i = 0; i < r.form.length && out.length < 4; i++) {
+          const form = r.form[i];
+          if (!FORM_LABELS[form]) continue;
+          const key = form + r.filingDate[i];
+          if (seen.has(key)) continue;
+          seen.add(key);
+          out.push({
+            sym, form, date: r.filingDate[i],
+            url: 'https://www.sec.gov/Archives/edgar/data/' + CIK_MAP[sym] + '/' +
+              r.accessionNumber[i].replace(/-/g, '') + '/' + r.accessionNumber[i] + '-index.html',
+          });
+        }
+        return out;
+      } catch (e) { return []; }
+    }));
+    const all = perTicker.flat().sort((a, b) => b.date.localeCompare(a.date)).slice(0, 14);
+    if (!all.length) { wrap.innerHTML = ''; return; }
+    wrap.innerHTML =
+      '<div class="text-[11px] uppercase tracking-wide text-slate-500 font-medium mt-6 mb-2">SEC Filings · Your Tickers</div>' +
+      '<div class="bg-slate-800/60 rounded-2xl px-4 py-2 border border-slate-700">' +
+      all.map(f => {
+        const d = new Date(f.date + 'T12:00:00');
+        const when = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+        return '<a href="' + f.url + '" target="_blank" rel="noopener" class="flex items-baseline justify-between gap-3 py-2 border-b border-slate-800 last:border-0">' +
+          '<span class="text-sm"><span class="font-semibold">' + escapeHtml(f.sym) + '</span> ' +
+          '<span class="text-slate-300">' + escapeHtml(f.form) + '</span> ' +
+          '<span class="text-slate-500 text-xs">' + escapeHtml(FORM_LABELS[f.form]) + '</span></span>' +
+          '<span class="text-xs text-slate-400 whitespace-nowrap">' + when + '</span></a>';
+      }).join('') +
+      '</div>';
+    filingsAt = Date.now();
+  } catch (e) { /* section stays hidden on failure */ }
 }
 async function doSearch() {
   const q = document.getElementById('searchInput').value.trim();
