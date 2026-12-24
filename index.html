@@ -875,8 +875,20 @@ setInterval(() => {
   const tab = document.getElementById('tab-markets');
   if (tab && !tab.classList.contains('hidden') && stocksBuilt && Date.now() - stocksAt > 60 * 1000) refreshStocks(true);
 }, 15 * 1000);
-// ---- Treasury auctions (TreasuryDirect via worker) ----
+// ---- Treasury auctions (TreasuryDirect JSONP, direct from browser) ----
 let auctionsAt = 0;
+function tdJsonp(kind) {
+  return new Promise((resolve, reject) => {
+    const cb = 'tdCb' + Math.random().toString(36).slice(2);
+    const script = document.createElement('script');
+    const timer = setTimeout(() => { cleanup(); reject(new Error('timeout')); }, 20000);
+    function cleanup() { delete window[cb]; script.remove(); clearTimeout(timer); }
+    window[cb] = data => { cleanup(); resolve(data); };
+    script.onerror = () => { cleanup(); reject(new Error('load error')); };
+    script.src = 'https://www.treasurydirect.gov/TA_WS/securities/' + kind + '?format=jsonp&callback=' + cb;
+    document.head.appendChild(script);
+  });
+}
 function fmtBillions(n) {
   const v = parseFloat(n);
   return isNaN(v) ? '' : '$' + (v / 1e9).toLocaleString(undefined, { maximumFractionDigits: 0 }) + 'B';
@@ -891,16 +903,12 @@ async function loadAuctions() {
   const wrap = document.getElementById('auctionsWrap');
   if (auctionsAt && Date.now() - auctionsAt < 60 * 60 * 1000) return;
   try {
-    const [upRes, auRes] = await Promise.all([
-      fetch(`${PROXY}?action=treasury&kind=upcoming`),
-      fetch(`${PROXY}?action=treasury&kind=auctioned`),
-    ]);
-    if (!upRes.ok || !auRes.ok) return;
-    const upcoming = (await upRes.json())
+    const [upcomingRaw, recentRaw] = await Promise.all([tdJsonp('upcoming'), tdJsonp('auctioned')]);
+    const upcoming = upcomingRaw
       .filter(s => s.competitiveAuctionCloseDate)
       .sort((a, b) => a.competitiveAuctionCloseDate.localeCompare(b.competitiveAuctionCloseDate))
       .slice(0, 8);
-    const recent = (await auRes.json())
+    const recent = recentRaw
       .filter(s => s.competitiveAuctionCloseDate && s.bidToCoverRatio)
       .sort((a, b) => b.competitiveAuctionCloseDate.localeCompare(a.competitiveAuctionCloseDate))
       .slice(0, 8);
